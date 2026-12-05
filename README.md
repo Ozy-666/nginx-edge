@@ -176,14 +176,17 @@ The script, in order:
 5. Applies `ech-boringssl.patch`, then `quic-1616-handshake-congestion.patch`
    (skip the latter with `NGINX_QUIC_1616_PATCH=0` for a stock build), each
    only if not already present.
-6. Configures and compiles with `-O3 -march=znver2 -mtune=znver2 -flto`,
-   linking jemalloc.
+6. Configures and compiles with `-O2 -fno-strict-aliasing -march=znver2
+   -mtune=znver2 -flto`, linking jemalloc. Not `-O3`: with GCC 13.3 it
+   miscompiled a loop in the HTTP/3 QPACK code and crashed workers.
 7. **Gates on the new binary before installing it** - runs `nginx -t` against
    your live config with the freshly built binary, and confirms it reports
    BoringSSL. A failure aborts with the running nginx untouched.
 8. `make install`, then a `USR2` / `WINCH` / `QUIT` hot upgrade - zero dropped
-   connections, with a `systemctl restart` fallback if the new master fails to
-   appear.
+   connections. The old master is only told to stop once a new master is
+   confirmed running the new binary with workers; if that does not happen
+   within 20 s, the script exits non-zero and leaves the old master serving
+   (no restart).
 
 **Adapt before running on another host.** `-march=znver2` targets Zen 2 and will
 produce a binary that will not run on older CPUs; `CORES=4` and the paths at the

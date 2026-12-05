@@ -258,8 +258,12 @@ echo -e "\033[1;33m[*] Configuring Nginx...\033[0m"
     --with-stream_realip_module \
     --with-pcre-jit \
     --add-module=/root/nginx-build/ngx_brotli \
-    --with-cc-opt="-I/root/nginx-build/boringssl-nginx/include -O3 -march=znver2 -mtune=znver2 -flto -fstack-protector-strong -DTCP_FASTOPEN=23" \
-    --with-ld-opt="/root/nginx-build/boringssl-nginx/build/libssl.a /root/nginx-build/boringssl-nginx/build/libcrypto.a -flto -ljemalloc -lstdc++ -lpthread -ldl -Wl,-z,relro -Wl,-z,now -Wl,-E"
+    --with-cc-opt="-I/root/nginx-build/boringssl-nginx/include -O2 -fno-strict-aliasing -march=znver2 -mtune=znver2 -flto -fstack-protector-strong -DTCP_FASTOPEN=23" \
+    --with-ld-opt="/root/nginx-build/boringssl-nginx/build/libssl.a /root/nginx-build/boringssl-nginx/build/libcrypto.a -flto -O2 -fno-strict-aliasing -ljemalloc -lstdc++ -lpthread -ldl -Wl,-z,relro -Wl,-z,now -Wl,-E"
+# -O2 -fno-strict-aliasing, not -O3: with GCC 13.3, -O3 miscompiled a queue loop
+# in the HTTP/3 QPACK code (a load hoisted out of the loop), which crashed
+# workers. Stock nginx builds with -O and is not affected. Keep the pair in
+# ld-opt as well: with -flto, link-time code generation uses the link-time -O.
 
 # 6. Compile
 echo -e "\033[1;33m[*] Compiling Nginx with $CORES threads...\033[0m"
@@ -293,19 +297,35 @@ make install
 echo -e "\033[1;33m[*] Sending USR2 to running master (hot upgrade)...\033[0m"
 OLD_PID=$(cat /run/nginx.pid)
 kill -USR2 "$OLD_PID"
+echo "[*] USR2 sent $(date '+%F %T')"
 
-# Wait for new master to come up
-sleep 3
+# /run/nginx.pid is briefly absent or empty during USR2 (the old master renames
+# it to .oldbin before the new one writes its own), so "pid != OLD_PID" can pass
+# on an empty read. Wait (max 20 s) until the pid file is non-empty, differs from
+# OLD_PID, names a live "nginx: master" running the NEW binary, and that master
+# has at least one worker. Only then WINCH/QUIT the old one.
+NEW_PID=""
+for _ in $(seq 1 40); do
+    sleep 0.5
+    P=$(cat /run/nginx.pid 2>/dev/null || true)
+    [ -n "$P" ] && [ "$P" != "$OLD_PID" ] || continue
+    tr '\0' '\n' < "/proc/$P/cmdline" 2>/dev/null | grep -q '^nginx: master' || continue
+    [ "$(readlink "/proc/$P/exe")" = "/usr/sbin/nginx" ] || continue   # not "(deleted)" = new binary
+    [ -n "$(pgrep -P "$P" -x nginx || true)" ] || continue
+    NEW_PID="$P"; break
+done
 
-# Check that new master spawned
-if [ -f /run/nginx.pid.oldbin ]; then
-    echo -e "\033[1;32m[+] New master is running. Gracefully shutting down old workers...\033[0m"
-    NEW_PID=$(cat /run/nginx.pid)
+if [ -n "$NEW_PID" ] && [ -f /run/nginx.pid.oldbin ]; then
+    echo -e "\033[1;32m[+] New master $NEW_PID confirmed with $(pgrep -P "$NEW_PID" -x nginx | wc -l) workers. Gracefully shutting down old workers...\033[0m"
     kill -WINCH "$OLD_PID"  # gracefully shut down old workers
+    echo "[*] WINCH sent $(date '+%F %T')"
     sleep 5
     kill -QUIT "$OLD_PID"   # kill old master
+    echo "[*] QUIT sent $(date '+%F %T')"
     echo -e "\033[1;32m[+] Hot upgrade complete. New version: $(nginx -v 2>&1)\033[0m"
 else
-    echo -e "\033[1;31m[-] Hot upgrade failed. Falling back to systemctl restart.\033[0m"
-    systemctl restart nginx
+    # Do NOT restart: the old master still serves. Leave both for a human to inspect.
+    echo -e "\033[1;31m[-] New master not confirmed within 20 s (pid file: '$(cat /run/nginx.pid 2>/dev/null)', old $OLD_PID). Old master left running; no restart.\033[0m"
+    echo -e "\033[1;31m    Roll back: kill -QUIT <new master if any>; the old master keeps serving.\033[0m"
+    exit 1
 fi
