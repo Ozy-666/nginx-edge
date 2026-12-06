@@ -262,8 +262,9 @@ echo -e "\033[1;33m[*] Configuring Nginx...\033[0m"
     --with-ld-opt="/root/nginx-build/boringssl-nginx/build/libssl.a /root/nginx-build/boringssl-nginx/build/libcrypto.a -flto -O2 -fno-strict-aliasing -ljemalloc -lstdc++ -lpthread -ldl -Wl,-z,relro -Wl,-z,now -Wl,-E"
 # -O2 -fno-strict-aliasing, not -O3: with GCC 13.3, -O3 miscompiled a queue loop
 # in the HTTP/3 QPACK code (a load hoisted out of the loop), which crashed
-# workers. Stock nginx builds with -O and is not affected. Keep the pair in
-# ld-opt as well: with -flto, link-time code generation uses the link-time -O.
+# workers. Stock nginx builds with -O and is not affected. The pair in ld-opt
+# is harmless but has no effect on the code: relinking the -O2 objects with it,
+# without any -O, or with -O3 produced an identical .text section.
 
 # 6. Compile
 echo -e "\033[1;33m[*] Compiling Nginx with $CORES threads...\033[0m"
