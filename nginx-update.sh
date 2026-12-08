@@ -61,7 +61,14 @@ else
     git remote set-url origin "$BORING_REPO" 2>/dev/null || true
     git fetch --depth 1 origin "refs/tags/${BORING_TAG}:refs/tags/${BORING_TAG}" 2>/dev/null \
         || git fetch --tags --depth 1 origin 2>/dev/null || true
-    git checkout -q -f "$BORING_TAG" 2>/dev/null || true
+    # No `|| true` here: a failed checkout used to fall through and rebuild
+    # whatever commit was already checked out, reported as the new tag.
+    if ! git checkout -q -f "$BORING_TAG"; then
+        echo -e "\033[1;31m[-] git checkout ${BORING_TAG} failed in ${BORING_DIR} — abort, nothing built\033[0m"; exit 1
+    fi
+fi
+if [ "$(git rev-parse HEAD)" != "$(git rev-parse "${BORING_TAG}^{commit}" 2>/dev/null)" ]; then
+    echo -e "\033[1;31m[-] ${BORING_DIR} HEAD $(git rev-parse --short HEAD) is not ${BORING_TAG} — abort, nothing built\033[0m"; exit 1
 fi
 echo -e "\033[1;32m[+] BoringSSL (nginx) at $(git describe --tags 2>/dev/null || git rev-parse --short HEAD)\033[0m"
 # Clean build dir: clears any prior BUILD_SHARED_LIBS cache so we get STATIC .a
